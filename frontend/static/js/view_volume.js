@@ -36,6 +36,7 @@ const ViewEls = {
 		manual_search: document.querySelector('#manualsearch-button'),
 		rename: document.querySelector('#rename-button'),
 		convert: document.querySelector('#convert-button'),
+		export_metadata: document.querySelector('#export-metadata-button'),
 		manage: document.querySelector('#manage-button'),
 		files: document.querySelector('#files-button'),
 		edit: document.querySelector('#edit-button'),
@@ -52,7 +53,8 @@ const enqueueFailureReasonMap = {
     only_rate_limited_links: "All working download links on the webpage are from rate limited services",
 
     link_broken: "Download link broken",
-    link_rate_limited: "Download link rate limited"
+    link_rate_limited: "Download link rate limited",
+	no_download_client_available: "No download client available"
 }
 
 //
@@ -310,6 +312,18 @@ function autosearchVolume(api_key) {
 	});
 };
 
+function exportMetadata(api_key) {
+	const button_info = task_to_button[`mass_export_metadata#${volume_id}`];
+	const icon = button_info.button.querySelector('img');
+	icon.src = button_info.loading_icon;
+	icon.classList.add('spinning');
+
+	sendAPI('POST', '/system/tasks', api_key, {}, {
+		cmd: 'mass_export_metadata',
+		volume_id: volume_id
+	});
+};
+
 function autosearchIssue(issue_id, api_key) {
 	const button_info = task_to_button[`auto_search_issue#${volume_id}#${issue_id}`];
 	const icon = button_info.button.querySelector('img');
@@ -359,15 +373,6 @@ function showManualSearch(api_key, issue_id=null) {
 	fetchAPI(url, api_key)
 	.then(json => {
 		json.result.forEach(result => {
-			const title_data = {
-				series: result.series,
-				year: result.year,
-				volume_number: result.volume_number,
-				special_version: result.special_version,
-				issue_number: result.issue_number,
-				annual: result.annual
-			}
-			
 			const entry = ViewEls.pre_build.manual_search.cloneNode(true);
 			tbody.appendChild(entry);
 
@@ -386,7 +391,7 @@ function showManualSearch(api_key, issue_id=null) {
 				);
 
 			const title = entry.querySelector('a');
-			title.href = result.link;
+			title.href = result.web_link;
 			title.innerText = result.display_title;
 
 			entry.querySelector('.source-column').innerText = result.indexer_title;
@@ -409,12 +414,12 @@ function showManualSearch(api_key, issue_id=null) {
 			const download_button = entry.querySelector('.search-action-column :nth-child(1)');
 			download_button.classList.add('icon-text-color');
 			download_button.onclick =
-				() => addManualSearch(result.link, result.indexer_id, title_data, false, download_button, api_key, issue_id);
+				() => addManualSearch(result.link, result.web_link, result.indexer_id, result.display_title, false, download_button, api_key, issue_id);
 
 			const force_download_button = entry.querySelector('.search-action-column :nth-child(2)');
 			force_download_button.classList.add('icon-text-color');
 			force_download_button.onclick =
-				() => addManualSearch(result.link, result.indexer_id, title_data, true, force_download_button, api_key, issue_id);
+				() => addManualSearch(result.link, result.web_link, result.indexer_id, result.display_title, true, force_download_button, api_key, issue_id);
 
 			const blocklist_button = entry.querySelector('.search-action-column :nth-child(3)')
 			if (result.match_issue === null || !result.match_issue.includes('blocklist'))
@@ -436,7 +441,7 @@ function showManualSearch(api_key, issue_id=null) {
 	});
 };
 
-function addManualSearch(link, indexer_id, title_data, force, button, api_key, issue_id=null) {
+function addManualSearch(link, web_link, indexer_id, title, force, button, api_key, issue_id=null) {
 	button.classList.remove('error');
 	button.title = 'Download';
 	const img = button.querySelector('img');
@@ -451,7 +456,8 @@ function addManualSearch(link, indexer_id, title_data, force, button, api_key, i
 		link: link,
 		force_match: force,
 		indexer_id: indexer_id,
-		title_data: title_data
+		title: title,
+		web_link: web_link
 	}
 
 	sendAPI('POST', url, api_key, {}, data)
@@ -975,8 +981,21 @@ function showIssueInfo(issue_id, api_key) {
 	document.querySelector('#issue-rename-selector').dataset.issue_id = issue_id;
 	fetchAPI(`/issues/${issue_id}`, api_key)
 	.then(json => {
-		document.querySelector('#issue-info-title').innerText =
-			`${json.result.title} - #${json.result.issue_number} - ${json.result.date}`;
+		const issueTitle = document.querySelector('#issue-info-title');
+		if (json.result.title)
+			issueTitle.innerText = `${json.result.title} - #${json.result.issue_number}`;
+		else
+			issueTitle.innerText = `#${json.result.issue_number}`;
+		if (json.result.date)
+			issueTitle.innerText += ` - ${json.result.date}`;
+		if (json.result.site_url) {
+			const siteLink = document.createElement("a");
+			siteLink.innerText = "link";
+			siteLink.href = json.result.site_url;
+			issueTitle.innerText += " - ";
+			issueTitle.appendChild(siteLink);
+		}
+			
 		document.querySelector('#issue-info-desc').innerHTML = json.result.description;
 		const files_table = document.querySelector('#issue-files-list');
 		files_table.innerHTML = '';
@@ -1030,6 +1049,7 @@ usingApiKey()
 	ViewEls.tool_bar.manual_search.onclick = e => showManualSearch(api_key);
 	ViewEls.tool_bar.rename.onclick = e => showRename(api_key);
 	ViewEls.tool_bar.convert.onclick = e => showConvert(api_key);
+	ViewEls.tool_bar.export_metadata.onclick = e => exportMetadata(api_key);
 	ViewEls.tool_bar.manage.onclick = e => showManageIssues(api_key);
 	ViewEls.tool_bar.edit.onclick = e => showEdit(api_key);
 	ViewEls.tool_bar.add_metadata.onclick = e => showAddMetadata(api_key);

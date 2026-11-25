@@ -7,7 +7,7 @@ from backend.base.custom_exceptions import (CredentialInvalid, InvalidKeyValue,
                                             MetadataSourceNotWorking,
                                             RootFolderNotFound,
                                             VolumeDownloadedFor)
-from backend.base.definitions import FilenameData, MonitorScheme
+from backend.base.definitions import MonitorScheme, StatusType
 from backend.base.logging import LOGGER
 from backend.features.download_queue import DownloadHandler
 from backend.features.search_full import auto_search
@@ -15,11 +15,14 @@ from backend.implementations.conversion import mass_convert
 from backend.implementations.file_processing import (mass_set_file_date,
                                                      mass_set_ownership,
                                                      mass_set_permissions)
+from backend.implementations.metadata_export import (export_issues_metadata,
+                                                     export_volume_metadata)
 from backend.implementations.naming import mass_rename
 from backend.implementations.root_folders import RootFolders
 from backend.implementations.volumes import Volume, refresh_and_scan
 from backend.internals.db import iter_commit
 from backend.internals.server import MassEditorStatusEvent, WebSocket
+from backend.internals.status import StatusHandlers
 
 ActionCallable = Callable[[List[int], str, Dict[str, Any]], None]
 
@@ -191,21 +194,14 @@ def mass_editor_search(
 
         search_results = auto_search(volume_id)
         downloads: List[Tuple[
-            str, int, FilenameData, int, Union[int, None], bool
+            str, int, str, int, Union[int, None], Union[str, None], bool
         ]] = []
         for result in search_results:
-            title_data: FilenameData = {
-                "series": result["series"],
-                "year": result["year"],
-                "volume_number": result["volume_number"],
-                "special_version": result["special_version"],
-                "issue_number": result["issue_number"],
-                "annual": result["annual"]
-            }
             downloads.append((
                 result['link'], result["indexer_id"],
-                title_data,
+                result["display_title"],
                 volume_id, None,
+                result["web_link"],
                 False
             ))
 
@@ -314,5 +310,37 @@ def mass_editor_file_ownership(
 ) -> None:
     for volume_id in volume_ids:
         mass_set_ownership(volume_id)
+
+    return
+
+
+@MassEditorActionManager.register_action('export_metadata')
+def mass_editor_export_metadata(
+    volume_ids: List[int],
+    identifier: str,
+    kwargs: Any
+) -> None:
+    force = kwargs.get('force', False)
+    if not isinstance(force, bool):
+        raise InvalidKeyValue('force', force)
+
+    ws = WebSocket()
+    sh = StatusHandlers()
+    total_items = len(volume_ids)
+
+    for item_index, volume_id in enumerate(iter_commit(volume_ids)):
+        ws.emit(MassEditorStatusEvent(
+            identifier,
+            item_index + 1,
+            total_items
+        ))
+
+        export_issues_metadata(volume_id, force=force)
+        export_volume_metadata(volume_id)
+
+        if sh.problem_reported(
+            StatusType.CV_RATE_LIMIT, "fetch_extended_issue_metadata"
+        ):
+            break
 
     return

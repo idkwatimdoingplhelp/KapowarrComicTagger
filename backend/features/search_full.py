@@ -159,11 +159,9 @@ class SearchCoordinator:
                     <= result['issue_number'][1]
                 ):
                     # Issue number falls between range
-                    rating.append(
-                        1 - (1 / (
-                            result['issue_number'][1] - result['issue_number'][0] + 1
-                        ))
-                    )
+                    rating.append(1 - (1 / max(abs(
+                        result['issue_number'][1] - result['issue_number'][0]
+                    ) + 1, 1.0)))
 
                 else:
                     # Issue number falls outside so release is not useful
@@ -180,11 +178,9 @@ class SearchCoordinator:
         else:
             # Search was for volume
             if isinstance(result['issue_number'], tuple):
-                rating.append(
-                    1.0
-                    /
-                    (result['issue_number'][1] - result['issue_number'][0] + 1)
-                )
+                rating.append(1.0 / max(abs(
+                    result['issue_number'][1] - result['issue_number'][0]
+                ) + 1, 1.0))
 
             elif isinstance(result['issue_number'], float):
                 rating.append(1)

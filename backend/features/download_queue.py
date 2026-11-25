@@ -16,12 +16,12 @@ from backend.base.custom_exceptions import (ClientNotWorking,
                                             DownloadServiceRateLimitReached,
                                             EnqueuingDownloadFailure,
                                             InvalidKeyValue, IssueNotFound)
-from backend.base.definitions import (BlocklistReason, Constants,
-                                      Download, DownloadClientIdentifier,
+from backend.base.definitions import (BlocklistReason, Constants, Download,
+                                      DownloadClientIdentifier,
                                       DownloadService, DownloadState,
+                                      DownloadType,
                                       EnqueuingDownloadFailureReason,
-                                      ExternalDownload, FilenameData,
-                                      SeedingHandling)
+                                      ExternalDownload, SeedingHandling)
 from backend.base.files import create_folder, delete_file_folder
 from backend.base.helpers import CommaList, Singleton
 from backend.base.logging import LOGGER
@@ -142,9 +142,10 @@ class DownloadHandler(metaclass=Singleton):
         self,
         link: str,
         indexer_id: int,
-        title_data: FilenameData,
+        title: str,
         volume_id: int,
         issue_id: Union[int, None] = None,
+        web_link: Union[str, None] = None,
         force_match: bool = False
     ) -> List[Dict[str, Any]]:
         """Add a download to the queue.
@@ -154,13 +155,17 @@ class DownloadHandler(metaclass=Singleton):
 
             indexer_id (int): The ID of the indexer that the link came from.
 
-            title_data (FilenameData): The filename data of the title.
+            title (str): The original title returned by the indexer.
 
             volume_id (int): The ID of the volume for which the download is
                 intended.
 
             issue_id (Union[int, None], optional): The ID of the issue for which
                 the download is intended.
+                Defaults to None.
+
+            web_link (Union[str, None], optional): A link to the webpage for
+                the download.
                 Defaults to None.
 
             force_match (bool, optional): On sources where downloads are
@@ -189,8 +194,9 @@ class DownloadHandler(metaclass=Singleton):
         )
         prepper = PrepperClass(
             link, indexer_id,
-            title_data,
+            title,
             volume_id, issue_id,
+            web_link,
             force_match
         )
 
@@ -234,7 +240,7 @@ class DownloadHandler(metaclass=Singleton):
         return [r.as_dict() for r in result]
 
     def add_multiple(self, add_args: Iterable[Tuple[
-        str, int, FilenameData, int, Union[int, None], bool
+        str, int, str, int, Union[int, None], Union[str, None], bool
     ]]) -> None:
         for entry in add_args:
             try:
@@ -423,6 +429,9 @@ class DownloadHandler(metaclass=Singleton):
         ws = WebSocket()
         status_event = QueueStatusEvent(download)
         seeding_handling = self.settings.sv.seeding_handling
+        if download.external_client.download_type == DownloadType.USENET:
+            # Nothing to seed: import the files as soon as the client is done
+            seeding_handling = SeedingHandling.COMPLETE
 
         if seeding_handling == SeedingHandling.COMPLETE:
             pp = PostProcessorTorrentsComplete(download)

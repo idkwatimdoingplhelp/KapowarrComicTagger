@@ -80,9 +80,6 @@ class Constants:
     MAX_FILENAME_LENGTH = 255
     "The maximum amount of characters that a filename is allowed to be"
 
-    ARCHIVE_EXTRACT_FOLDER = ".archive_extract"
-    "The subfolder to extract archives into temporarily"
-
     ZIP_MIN_MOD_TIME = 315619200 # epoch
     "The minimum modification time that a file inside a zip should have"
 
@@ -511,6 +508,7 @@ class EnqueuingDownloadFailureReason(BaseEnum):
     # Any download link, whether webpage or direct link.
     LINK_BROKEN = "link_broken"
     LINK_RATE_LIMITED = "link_rate_limited"
+    NO_DOWNLOAD_CLIENT_AVAILABLE = "no_download_client_available"
 
 
 class DownloadType(BaseEnum):
@@ -518,6 +516,7 @@ class DownloadType(BaseEnum):
 
     DDL = 1
     TORRENT = 2
+    USENET = 3
 
 
 class IndexerClientField(BaseEnum):
@@ -613,6 +612,8 @@ class DownloadService(BaseEnum):
     "A torrent magnet link directly on the webpage"
 
     TORRENT = "Torrent"
+    USENET = "Usenet"
+    "An NZB from a Newznab indexer, downloaded by a usenet client"
 
 
 class DownloadClientIdentifier(BaseEnum):
@@ -626,6 +627,7 @@ class DownloadClientIdentifier(BaseEnum):
     PIXELDRAIN = "pd"
     PIXELDRAIN_FOLDER = "pd_folder"
     TORRENT = "torrent"
+    USENET = "usenet"
     WETRANSFER = "wt"
 
 
@@ -718,6 +720,7 @@ class SearchQuery(TypedDict):
 
 class SearchResultData(FilenameData):
     link: str
+    web_link: Union[str, None]
     display_title: str
     size: int
     indexer_id: int
@@ -747,6 +750,9 @@ class IssueMetadata(TypedDict):
     title: Union[str, None]
     date: Union[str, None]
     description: str
+    site_url: Union[str, None]
+    volume_title: str
+    volume_site_url: str
 
 
 class VolumeMetadata(TypedDict):
@@ -764,6 +770,65 @@ class VolumeMetadata(TypedDict):
     translated: bool
     already_added: Union[int, None]
     issues: Union[List[IssueMetadata], None]
+
+
+class VolumeFileMetadata(TypedDict):
+    name: Union[str, None]
+    volume: Union[int, None]
+    year: Union[int, None]
+    comicid: Union[int, None]
+    publisher: Union[str, None]
+    description_text: Union[str, None]
+    description_formatted: Union[str, None]
+    booktype: Union[str, None]
+    total_issues: Union[int, None]
+
+
+class ExtendedIssueFileMetadata(TypedDict):
+    """
+    Extended issue metadata that is not stored in the database, but fetched
+    on demand when needed.
+    """
+    cover_artist: Union[List[str], None]
+    writer: Union[List[str], None]
+    penciller: Union[List[str], None]
+    inker: Union[List[str], None]
+    colorist: Union[List[str], None]
+    letterer: Union[List[str], None]
+    editor: Union[List[str], None]
+    characters: Union[List[str], None]
+    teams: Union[List[str], None]
+    locations: Union[List[str], None]
+    storyarc: Union[List[str], None]
+
+
+class IssueFileMetadata(ExtendedIssueFileMetadata):
+    series: Union[str, None]
+    volume_number: Union[str, None]
+    format: Union[str, None]
+    publisher: Union[str, None]
+    issue_number: Union[str, None]
+    issue_title: Union[str, None]
+    issue_description: Union[str, None]
+    issue_year: Union[str, None]
+    issue_month: Union[str, None]
+    issue_day: Union[str, None]
+    issue_site_url: Union[str, None]
+    notes: Union[str, None]
+
+
+class LibraryImportMatch(TypedDict):
+    id: Union[int, None]
+    title: Union[str, None]
+    issue_count: Union[int, None]
+    link: Union[str, None]
+
+
+class LibraryImportEntry(TypedDict):
+    filepath: str
+    file_title: str
+    cv: LibraryImportMatch
+    group_number: int
 
 
 class CVFileMapping(TypedDict):
@@ -899,6 +964,7 @@ class IssueData:
     title: Union[str, None]
     date: Union[str, None]
     description: str
+    site_url: Union[str, None]
     monitored: bool
     files: List[FileData]
 
@@ -1156,15 +1222,17 @@ class Task(ABC):
 
     @abstractmethod
     def run(self) -> Union[None, List[Tuple[
-        str, int, FilenameData, int, Union[int, None]
+        str, int, str, int, Union[int, None], Union[str, None]
     ]]]:
         """Run the task
 
         Returns:
-            Union[None, List[Tuple[str, int, Union[int, None]]]]:
+            Union[None, List[Tuple[
+                str, int, str, int, Union[int, None], Union[str, None]
+            ]]]:
                 Either `None` if the task has no result or
-                `List[Tuple[str, int, FilenameData, int, Union[int, None]]]` if
-                the task returns search results.
+                a list containing the download link, indexer ID, title, volume
+                ID, optional issue ID and optional web link.
         """
         ...
 
@@ -1365,7 +1433,7 @@ class QueryBuilder(ABC):
         query = queries[self.query_variation_index]
 
         if query_keys.year is None:
-            query = query.replace('({year})', '').strip()
+            query = " ".join(query.replace('({year})', '').split())
 
         if query_keys.issue_number is None:
             year = query_keys.year
@@ -1587,9 +1655,10 @@ class DownloadPrepper(ABC):
         self,
         link: str,
         indexer_id: int,
-        title_data: FilenameData,
+        title: str,
         volume_id: int,
         issue_id: Union[int, None] = None,
+        web_link: Union[str, None] = None,
         force_match: bool = False
     ) -> None:
         """Set up the prepper.
@@ -1599,13 +1668,17 @@ class DownloadPrepper(ABC):
 
             indexer_id (int): The ID of the indexer that the link came from.
 
-            title_data (FilenameData): The filename data of the title.
+            title (str): The original title returned by the indexer.
 
             volume_id (int): The ID of the volume for which the download is
                 intended.
 
             issue_id (Union[int, None], optional): The ID of the issue for which
                 the download is intended.
+                Defaults to None.
+
+            web_link (Union[str, None], optional): A link to the webpage for
+                the download.
                 Defaults to None.
 
             force_match (bool, optional): On sources where downloads are

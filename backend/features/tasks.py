@@ -15,13 +15,15 @@ import backend.internals.settings as settings_module
 from backend.base.custom_exceptions import (CredentialInvalid, InvalidKeyValue,
                                             MetadataSourceNotWorking,
                                             TaskNotDeletable, TaskNotFound)
-from backend.base.definitions import FilenameData, QueuedTaskData, Task
+from backend.base.definitions import QueuedTaskData, Task
 from backend.base.helpers import Singleton, get_schedules_next_run
 from backend.base.logging import LOGGER
 from backend.features.download_queue import DownloadHandler
 from backend.features.search_discover import discover_downloads
 from backend.features.search_full import auto_search
 from backend.implementations.conversion import mass_convert
+from backend.implementations.metadata_export import (export_issues_metadata,
+                                                     export_volume_metadata)
 from backend.implementations.naming import mass_rename
 from backend.implementations.volumes import (Issue, Volume,
                                              get_monitored_cv_ids_and_paths,
@@ -124,7 +126,11 @@ class TaskHandler(metaclass=Singleton):
             if not task.stop:
                 if isinstance(task, DownloadTask) and results:
                     DownloadHandler().add_multiple(
-                        (*result, False) for result in results
+                        (
+                            result[0], result[1], result[2], result[3],
+                            result[4], result[5], False
+                        )
+                        for result in results
                     )
 
                 LOGGER.info(f'Finished task {task.display_title}')
@@ -468,7 +474,9 @@ class DownloadTask(Task):
     """
 
     @abstractmethod
-    def run(self) -> List[Tuple[str, int, FilenameData, int, Union[int, None]]]:
+    def run(self) -> List[Tuple[
+        str, int, str, int, Union[int, None], Union[str, None]
+    ]]:
         ...
 
 
@@ -510,21 +518,14 @@ class AutoSearchIssue(DownloadTask):
         # Get search results and download them
         results = auto_search(self._volume_id, self._issue_id)
         downloads: List[Tuple[
-            str, int, FilenameData, int, Union[int, None]
+            str, int, str, int, Union[int, None], Union[str, None]
         ]] = []
         for result in results:
-            title_data: FilenameData = {
-                "series": result["series"],
-                "year": result["year"],
-                "volume_number": result["volume_number"],
-                "special_version": result["special_version"],
-                "issue_number": result["issue_number"],
-                "annual": result["annual"]
-            }
             downloads.append((
                 result['link'], result["indexer_id"],
-                title_data,
-                self._volume_id, self._issue_id
+                result["display_title"],
+                self._volume_id, self._issue_id,
+                result["web_link"]
             ))
 
         return downloads
@@ -759,21 +760,14 @@ class AutoSearchVolume(DownloadTask):
         # Get search results and download them
         results = auto_search(self._volume_id)
         downloads: List[Tuple[
-            str, int, FilenameData, int, Union[int, None]
+            str, int, str, int, Union[int, None], Union[str, None]
         ]] = []
         for result in results:
-            title_data: FilenameData = {
-                "series": result["series"],
-                "year": result["year"],
-                "volume_number": result["volume_number"],
-                "special_version": result["special_version"],
-                "issue_number": result["issue_number"],
-                "annual": result["annual"]
-            }
             downloads.append((
                 result['link'], result["indexer_id"],
-                title_data,
-                self._volume_id, None
+                result["display_title"],
+                self._volume_id, None,
+                result["web_link"]
             ))
 
         return downloads
@@ -909,6 +903,41 @@ class MassConvertVolume(Task):
             update_websocket_files=True
         )
 
+        return
+
+
+@TaskHandler.register_task('mass_export_metadata')
+class MassExportMetadataVolume(Task):
+    "Trigger metadata export for a volume"
+
+    stop = False
+    message = ''
+    display_title = 'Export Metadata'
+
+    @property
+    def volume_id(self) -> int:
+        return self._volume_id
+
+    @property
+    def issue_id(self) -> None:
+        return None
+
+    def __init__(self, volume_id: int) -> None:
+        """Create the task.
+
+        Args:
+            volume_id (int): The ID of the volume for which to perform the task.
+        """
+        self._volume_id = volume_id
+        return
+
+    def run(self) -> None:
+        volume_title = Volume(self._volume_id).vd.title
+        self.message = f'Exporting metadata for {volume_title}'
+        WebSocket().emit(TaskStatusEvent(self.message))
+
+        export_issues_metadata(self._volume_id, force=True)
+        export_volume_metadata(self._volume_id)
         return
 
 
@@ -1228,22 +1257,15 @@ class RssSync(DownloadTask):
 
         results_per_volume = discover_downloads()
         downloads: List[Tuple[
-            str, int, FilenameData, int, Union[int, None]
+            str, int, str, int, Union[int, None], Union[str, None]
         ]] = []
         for volume_id, results in results_per_volume.items():
             for result in results:
-                title_data: FilenameData = {
-                    "series": result["series"],
-                    "year": result["year"],
-                    "volume_number": result["volume_number"],
-                    "special_version": result["special_version"],
-                    "issue_number": result["issue_number"],
-                    "annual": result["annual"]
-                }
                 downloads.append((
                     result['link'], result["indexer_id"],
-                    title_data,
-                    volume_id, None
+                    result["display_title"],
+                    volume_id, None,
+                    result["web_link"]
                 ))
 
         return downloads

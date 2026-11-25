@@ -339,7 +339,7 @@ def api_tasks():
             'auto_search', 'auto_search_issue',
             'mass_rename', 'mass_rename_issue',
             'mass_convert', 'mass_convert_issue',
-            'add_metadata_issue'
+            'mass_export_metadata', 'add_metadata_issue'
         ):
             volume_id = data.get('volume_id')
             if not volume_id or not isinstance(volume_id, int):
@@ -1262,20 +1262,25 @@ def api_volume_download(id: int):
     if not isinstance(data["indexer_id"], int):
         raise InvalidKeyValue("indexer_id", data["indexer_id"])
 
-    if "title_data" not in data:
-        raise KeyNotFound("title_data")
-    if not isinstance(data["title_data"], dict):
-        raise InvalidKeyValue("title_data", data["title_data"])
-    title_data = data["title_data"]
-    if isinstance(title_data["issue_number"], list):
-        title_data["issue_number"] = tuple(title_data["issue_number"])
+    if "title" not in data:
+        raise KeyNotFound("title")
+    if not isinstance(data["title"], str):
+        raise InvalidKeyValue("title", data["title"])
+
+    web_link = data.get("web_link")
+    if not (
+        web_link is None
+        or web_link and isinstance(web_link, str)
+    ):
+        raise InvalidKeyValue("web_link", web_link)
 
     result = DownloadHandler().add(
         data["link"],
         indexer_id=data["indexer_id"],
-        title_data=title_data, # type: ignore
+        title=data["title"],
         volume_id=id,
         issue_id=None,
+        web_link=web_link,
         force_match=data["force_match"]
     )
     return return_api(result, code=201)
@@ -1338,20 +1343,25 @@ def api_issue_download(id: int):
     if not isinstance(data["indexer_id"], int):
         raise InvalidKeyValue("indexer_id", data["indexer_id"])
 
-    if "title_data" not in data:
-        raise KeyNotFound("title_data")
-    if not isinstance(data["title_data"], dict):
-        raise InvalidKeyValue("title_data", data["title_data"])
-    title_data = data["title_data"]
-    if isinstance(title_data["issue_number"], list):
-        title_data["issue_number"] = tuple(title_data["issue_number"])
+    if "title" not in data:
+        raise KeyNotFound("title")
+    if not isinstance(data["title"], str):
+        raise InvalidKeyValue("title", data["title"])
+
+    web_link = data.get("web_link")
+    if not (
+        web_link is None
+        or web_link and isinstance(web_link, str)
+    ):
+        raise InvalidKeyValue("web_link", web_link)
 
     result = DownloadHandler().add(
         data["link"],
         indexer_id=data["indexer_id"],
-        title_data=title_data, # type: ignore
+        title=data["title"],
         volume_id=volume_id,
         issue_id=id,
+        web_link=web_link,
         force_match=data["force_match"]
     )
     return return_api(result, code=201)
