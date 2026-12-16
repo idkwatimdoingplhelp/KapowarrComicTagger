@@ -1625,7 +1625,8 @@ def api_external_clients():
                 'download_type', 'client_type',
                 'title', 'enabled',
                 'base_url',
-                'username', 'password', 'api_token'
+                'username', 'password', 'api_token',
+                'category'
             )
         }
 
@@ -1694,7 +1695,8 @@ def api_external_client(id: int):
             k: data.get(k)
             for k in (
                 'title', 'enabled', 'base_url',
-                'username', 'password', 'api_token'
+                'username', 'password', 'api_token',
+                'category'
             )
         }
         client.update_client(data)
