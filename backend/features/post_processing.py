@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from os.path import basename, exists, isfile, join, splitext
+from os.path import basename, exists, isfile, join
 from time import time
 from typing import TYPE_CHECKING, Dict
 
-from backend.base.definitions import (BlocklistReason,
-                                      DownloadState, FileConstants)
+from backend.base.definitions import BlocklistReason, DownloadState
 from backend.base.files import (copy, copy_directory, delete_file_folder,
-                                rename_file, set_detected_extension)
+                                recognize_extension, rename_file,
+                                set_detected_extension)
 from backend.base.logging import LOGGER
 from backend.implementations.blocklist import add_to_blocklist
 from backend.implementations.conversion import mass_convert
@@ -17,7 +17,7 @@ from backend.implementations.converters import extract_files_from_folder
 from backend.implementations.file_matching import scan_files
 from backend.implementations.file_processing import mass_process_files
 from backend.implementations.metadata_export import export_issues_metadata
-from backend.implementations.naming import mass_rename
+from backend.implementations.naming import mass_rename, same_name_indexing
 from backend.implementations.volumes import Volume
 from backend.internals.db import commit, get_db
 from backend.internals.db_models import FilesDB
@@ -98,19 +98,21 @@ class PostProcessingContext:
 
     # region Ctx Moving
     def move_to_dest(self) -> None:
-        "Move file/fold from download folder to final destination"
+        "Move file/folder from download folder to final destination"
         if not exists(self.download.files[0]):
             return
 
         folder = Volume(self.download.volume_id).vd.folder
-        extension = splitext(self.download.files[0])[1].lower()
-        if extension not in FileConstants.SCANNABLE_EXTENSIONS:
-            extension = ''
+        extension = recognize_extension(self.download.files[0])
 
         file_dest = join(
             folder,
             self.download.filename_body + extension
         )
+        file_dest = same_name_indexing(
+            folder,
+            {file_dest: file_dest}
+        )[file_dest]
         LOGGER.debug(
             f'Moving download to final destination: {self.download}, Dest: {file_dest}'
         )

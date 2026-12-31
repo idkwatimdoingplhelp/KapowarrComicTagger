@@ -2,7 +2,8 @@
 
 from typing import List, Union
 
-from backend.base.custom_exceptions import (EnqueuingDownloadFailure,
+from backend.base.custom_exceptions import (DownloadLinkBroken,
+                                            EnqueuingDownloadFailure,
                                             ExternalClientNotFound,
                                             IssueNotFound)
 from backend.base.definitions import (Download, DownloadClientIdentifier,
@@ -50,7 +51,7 @@ class TorznabPrepper(DownloadPrepper):
     def get_downloads(self) -> List[Download]:
         if not self.link.startswith("magnet:?"):
             # HTTP link that redirects to magnet link
-            with Session() as session:
+            with Session(root_url_to_fs=True) as session:
                 response = session.get(
                     self.link,
                     stream=True,
@@ -80,6 +81,11 @@ class TorznabPrepper(DownloadPrepper):
         except IssueNotFound:
             raise EnqueuingDownloadFailure(
                 EnqueuingDownloadFailureReason.NO_MATCHES
+            )
+
+        except DownloadLinkBroken:
+            raise EnqueuingDownloadFailure(
+                EnqueuingDownloadFailureReason.LINK_BROKEN
             )
 
         except ExternalClientNotFound:

@@ -10,7 +10,8 @@ from requests.exceptions import RequestException
 from backend.base.custom_exceptions import ClientNotWorking, CredentialInvalid
 from backend.base.definitions import (BrokenClientReason, Constants,
                                       DownloadState, DownloadType,
-                                      ExternalClientField as ECF)
+                                      ExternalClientField as ECF,
+                                      ExternalDownloadStatus)
 from backend.base.helpers import Session
 from backend.base.logging import LOGGER
 from backend.implementations.external_client_manager import (
@@ -36,13 +37,11 @@ class Transmission(BaseExternalClient):
     def __init__(self, client_id: int) -> None:
         super().__init__(client_id)
 
-        self.ssn: Session = self._login(
-            self._base_url, self._username, self._password
-        )
+        self._ssn: Union[Session, None] = None
         self.last_update: float = 0.0
 
-        self.statuses: Dict[str, Union[Dict[str, Any], None]] = {}
-        self.fail_timestamps: Dict[str, Union[int, None]] = {}
+        self.statuses: Dict[str, Union[ExternalDownloadStatus, None]] = {}
+        self.fail_timestamps: Dict[str, Union[float, None]] = {}
         self.settings = Settings()
         return
 
@@ -160,17 +159,29 @@ class Transmission(BaseExternalClient):
 
         return ssn
 
+    def _get_session(self) -> Session:
+        if self._ssn is None:
+            self._ssn = self._login(
+                self._base_url, self._username, self._password
+            )
+        return self._ssn
+
     def _update_statuses(self) -> None:
+        if not self.statuses:
+            self.last_update = time()
+            return
+
+        ssn = self._get_session()
+
         fields = [
             "hash_string", "total_size", "percent_done", "rate_download",
-            "status", "error", "error_string", "peers_getting_from_us"
+            "status", "error", "download_dir"
         ]
 
         torrents: Dict[str, Dict[str, Any]] = {
             torrent["hash_string"]: torrent
             for torrent in self.__api_request(
-                self.ssn,
-                self._base_url,
+                ssn, self._base_url,
                 method="torrent_get",
                 params={
                     "ids": list(self.statuses),
@@ -207,7 +218,7 @@ class Transmission(BaseExternalClient):
             ):
                 # Torrent is failing
                 if self.fail_timestamps[t_hash] is None:
-                    self.fail_timestamps[t_hash] = round(time())
+                    self.fail_timestamps[t_hash] = time()
                     state = DownloadState.DOWNLOADING_STATE
 
                 else:
@@ -224,7 +235,8 @@ class Transmission(BaseExternalClient):
                 'size': int(torrent.get('total_size', 0)),
                 'progress': round(torrent["percent_done"] * 100.0, 2),
                 'speed': dlspeed,
-                'state': state
+                'state': state,
+                'storage': torrent.get('download_dir') or None
             }
 
         self.last_update = time()
@@ -236,13 +248,15 @@ class Transmission(BaseExternalClient):
         target_folder: str,
         download_name: Union[str, None]
     ) -> str:
+        ssn = self._get_session()
+
         if download_name is not None:
             download_link = filename_magnet_link.sub(
                 download_name, download_link
             )
 
         result = self.__api_request(
-            self.ssn, self._base_url,
+            ssn, self._base_url,
             method="torrent_add",
             params={
                 "filename": download_link,
@@ -258,15 +272,20 @@ class Transmission(BaseExternalClient):
         self._update_statuses()
         return t_hash
 
-    def get_download(self, download_id: str) -> Union[dict, None]:
+    def get_download(
+        self,
+        download_id: str
+    ) -> Union[ExternalDownloadStatus, None]:
         if self.last_update + Constants.EXTERNAL_CLIENT_UPDATE_INTERVAL < time():
             self._update_statuses()
 
         return self.statuses[download_id]
 
     def delete_download(self, download_id: str, delete_files: bool) -> None:
+        ssn = self._get_session()
+
         self.__api_request(
-            self.ssn, self._base_url,
+            ssn, self._base_url,
             method="torrent_remove",
             params={
                 "ids": [download_id],
@@ -279,11 +298,18 @@ class Transmission(BaseExternalClient):
         return
 
     def on_shutdown(self) -> None:
-        self.__api_request(
-            self.ssn, self._base_url,
-            method="session_close",
-            params={}
-        )
+        if self._ssn is None:
+            return
+
+        ssn = self._get_session()
+        try:
+            self.__api_request(
+                ssn, self._base_url,
+                method="session_close",
+                params={}
+            )
+        finally:
+            ssn.close()
         return
 
     @classmethod
@@ -294,9 +320,5 @@ class Transmission(BaseExternalClient):
         password: Union[str, None] = None,
         api_token: Union[str, None] = None
     ) -> None:
-        cls._login(
-            base_url,
-            username,
-            password
-        )
+        cls._login(base_url, username, password).close()
         return

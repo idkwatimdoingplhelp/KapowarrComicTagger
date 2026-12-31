@@ -1,30 +1,34 @@
 # -*- coding: utf-8 -*-
 
-from os import sep
-from os.path import basename, join, splitext
+from os.path import basename, join, sep
 from re import IGNORECASE, compile
 from threading import Thread
 from time import perf_counter
 from typing import Any, Dict, List, Tuple, Union
-from urllib.parse import unquote_plus
 
 from requests import RequestException, Response
 
 from backend.base.custom_exceptions import (DownloadLinkBroken,
+                                            DownloadLinkRejected,
                                             DownloadServiceRateLimitReached,
                                             IssueNotFound)
 from backend.base.definitions import (Constants, Download,
-                                      DownloadService, DownloadState)
-from backend.base.helpers import Session
+                                      DownloadLinkRejectedReason,
+                                      DownloadService, DownloadState,
+                                      FileConstants)
+from backend.base.files import extensionless_filepath
+from backend.base.helpers import Session, normalize_download_link_to_filename
 from backend.base.logging import LOGGER
-from backend.implementations.naming import generate_issue_name
+from backend.implementations.flaresolverr import FlareSolverr
+from backend.implementations.naming import (generate_issue_name,
+                                            same_name_indexing)
 from backend.implementations.volumes import Volume
 from backend.internals.server import QueueStatusEvent, WebSocket
 from backend.internals.settings import Settings
 
 # autopep8: off
-file_extension_regex = compile(r'(?<=\.|\/)[\w\d]{2,4}(?=$|;|\s|\")', IGNORECASE)
-file_name_regex = compile(r'filename(?:=\"|\*=UTF-8\'\')(.*?)\.[a-z]{2,4}\"?$', IGNORECASE)
+file_extension_regex = compile(r'(?<=\.|\/)(?:tar\.gz|[\w\d]{2,4})(?=$|;|\s|\"|\?|#)', IGNORECASE)
+file_name_regex = compile(r'filename(?:=\"|\*=UTF-8\'\')(.*?)\.(?:tar\.gz|[a-z]{2,4})\"?$', IGNORECASE)
 DOWNLOAD_CHUNK_SIZE = 4194304 # 4MB Chunks
 # autopep8: on
 
@@ -172,7 +176,7 @@ class BaseDirectDownload(Download):
         self._download_thread = None
         self._download_folder = settings.download_folder
 
-        self._ssn = Session()
+        self._ssn = Session(root_url_to_fs=True)
 
         # Create and fetch pure link to extract last info
         # This can fail if the link is broken, so do before other
@@ -195,6 +199,16 @@ class BaseDirectDownload(Download):
                 #   and not the account.
                 raise DownloadServiceRateLimitReached(
                     DownloadService.PIXELDRAIN
+                )
+
+            if (
+                e.response is not None
+                and FlareSolverr.is_cf_challenge(
+                    e.response.status_code, e.response.headers
+                )
+            ):
+                raise DownloadLinkRejected(
+                    DownloadLinkRejectedReason.TEMPORARILY_UNAVAILABLE
                 )
 
             raise DownloadLinkBroken(download_link)
@@ -240,40 +254,62 @@ class BaseDirectDownload(Download):
         self,
         response: Union[Response, None]
     ) -> str:
+        link = ''
         if response and response.headers.get('Content-Disposition'):
             file_result = file_name_regex.search(
                 response.headers['Content-Disposition']
             )
             if file_result:
-                return unquote_plus(
-                    file_result.group(1)
-                )
+                link = file_result.group(1)
+        if not link:
+            link = self._pure_link
 
-        return splitext(unquote_plus(
-            self.pure_link.split('/')[-1].split("?")[0]
-        ))[0]
+        filename = normalize_download_link_to_filename(
+            link,
+            Settings().sv.replace_illegal_characters
+        )
+        filename = extensionless_filepath(filename)
+        return filename
 
     def _extract_extension(self, response: Union[Response, None]) -> str:
         if not response:
-            return ''
+            raise DownloadLinkRejected(
+                DownloadLinkRejectedReason.EXTENSION_NOT_FOUND
+            )
 
         match = file_extension_regex.findall(
             ' '.join((
                 response.headers.get('Content-Disposition', ''),
                 response.headers.get('Content-Type', ''),
-                response.url
+                normalize_download_link_to_filename(
+                    response.url,
+                    Settings().sv.replace_illegal_characters
+                )
             ))
         )
         if match:
-            return '.' + match[0]
-        return ''
+            extension = '.' + match[0]
+            if extension not in FileConstants.SCANNABLE_EXTENSIONS:
+                raise DownloadLinkRejected(
+                    DownloadLinkRejectedReason.INVALID_EXTENSION
+                )
+            return extension
+
+        raise DownloadLinkRejected(
+            DownloadLinkRejectedReason.EXTENSION_NOT_FOUND
+        )
 
     def _build_filename(self, response: Union[Response, None]) -> str:
         extension = self._extract_extension(response)
-        return join(
+        planned_name = join(
             self._download_folder,
             '_'.join(self._filename_body.split(sep)) + extension
         )
+        indexed_name = same_name_indexing(
+            self._download_folder,
+            {planned_name: planned_name}
+        )
+        return indexed_name[planned_name]
 
     def run(self) -> None:
         self._state = DownloadState.DOWNLOADING_STATE

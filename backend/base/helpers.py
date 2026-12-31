@@ -21,17 +21,14 @@ from threading import current_thread
 from typing import (TYPE_CHECKING, Any, Callable, Collection, Dict, Iterable,
                     Iterator, List, Mapping, Sequence, Tuple, Union)
 from unicodedata import normalize
-from urllib.parse import quote_plus, unquote, urlencode
+from urllib.parse import quote_plus, unquote, unquote_plus, urlencode, urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from bencoding import bdecode
 from cron_converter import Cron
-from multidict import CIMultiDict, CIMultiDictProxy
 from requests import RequestException, Session as RSession
 from requests.adapters import HTTPAdapter, Retry
-from requests.structures import CaseInsensitiveDict
 from urllib3 import __version__ as urllib3_version
-from yarl import URL
 
 from backend.base.custom_exceptions import ClientNotWorking, CredentialInvalid
 from backend.base.definitions import (RAR_EXECUTABLES, BrokenClientReason,
@@ -363,6 +360,25 @@ def get_schedules_next_run(cron_schedule: str) -> int:
     )
 
 
+def return_api(
+    result: Any,
+    error: Union[str, None] = None,
+    code: int = 200
+) -> Tuple[Dict[str, Any], int]:
+    """Format API response data.
+
+    Args:
+        result (Any): The response data.
+        error (Union[str, None], optional): The name of the error, if any.
+            Defaults to None.
+        code (int, optional): The HTTP response code. Defaults to 200.
+
+    Returns:
+        Tuple[Dict[str, Any], int]: Flask route response formatted data.
+    """
+    return {'error': error, 'result': result}, code
+
+
 # region Sequences
 def batched(l: Sequence[T], n: int) -> Iterator[Sequence[T]]:
     """Iterate over `l` in batches.
@@ -502,11 +518,34 @@ def force_suffix(source: str, suffix: str = sep) -> str:
         return source + suffix
 
 
-def normalise_string(s: str) -> str:
-    """Fix some common stuff in strings coming from online sources. Parses
-    html escapes (`%20` -> ` `), fixing encoding errors (`_28` -> `(`),
-    removing surrounding whitespace and replaces unicode chars by standard
-    chars (`’` -> `'`).
+def extract_year_from_date(
+    date: Union[str, None],
+    default: T = None
+) -> Union[int, T]:
+    """Get the year from a date in the format `YYYY-MM-DD`.
+
+    Args:
+        date (Union[str, None]): The date.
+        default (T, optional): Value if year can't be extracted.
+            Defaults to None.
+
+    Returns:
+        Union[int, T]: The year or the default value.
+    """
+    if date:
+        try:
+            return int(date.split('-')[0])
+        except ValueError:
+            return default
+    else:
+        return default
+
+
+# region Sanitation
+def normalize_string(s: str) -> str:
+    """Decode percentage-encoded strings, replace encoding errors (`_28` -> `(`),
+    replace common unicode with ascii equivalents (`’` -> `'`), strip leading
+    and trainling whitespace, and remove double spaces.
 
     Args:
         s (str): Input string.
@@ -514,7 +553,7 @@ def normalise_string(s: str) -> str:
     Returns:
         str: Normalised string.
     """
-    return (unquote(s)
+    s = (unquote(s)
         .replace('_28', '(')
         .replace('_29', ')')
         .replace('–', '-')
@@ -524,17 +563,31 @@ def normalise_string(s: str) -> str:
         .replace('`', '\'')
         .replace('“', '"')
         .replace('”', '"')
-        .strip()
     )
+    s = " ".join(s.strip().split())
+    return s
 
 
 combining_marks_regex = compile(r'[\u0300-\u036f]')
+remove_illegal_chars = compile(
+    r'(<|>|(?<!^\w):|\"|\||\?|\*|\x00|(?:\s|\.)+(?=$|\\|/))'
+)
+compact_illegal_chars = compile(
+    r'(\b[<>:]\b)'
+)
+spaced_illegal_chars = compile(
+    r'(\b\s[<>]\s\b|\b:\s\b)'
+)
+compact_illegal_sep = compile(
+    r'((?:\b|^)/(?:\b|$))'
+)
 
 
-def fully_normalise_string(s: str) -> str:
-    """On top of the standard normalisation of `normalise_string()`, also
-    replace special characters with their ASCII version and remove accents.
-    E.g. 'æ' to 'ae', 'ō' to 'o' and 'é' to 'e'.
+def strongly_normalize_string(s: str) -> str:
+    """On top of the standard normalisation of `normalize_string()`, also
+    replace special characters with their ascii version (`æ` to `ae`), NFKD
+    normalise unicode (`ō` to `o`), remove accents (`é` to `e`) and remove
+    non-ascii characters.
 
     Args:
         s (str): Input string.
@@ -542,21 +595,78 @@ def fully_normalise_string(s: str) -> str:
     Returns:
         str: Normalised string.
     """
-    s = (normalise_string(s)
+    s = (normalize_string(s)
         .replace('æ', 'ae')
-        .replace('Æ', 'ae')
+        .replace('Æ', 'AE')
         .replace('œ', 'oe')
-        .replace('Œ', 'oe')
+        .replace('Œ', 'OE')
         .replace('ß', 'ss')
         .replace('ø', 'o')
-        .replace('Ø', 'o')
+        .replace('Ø', 'O')
     )
     s = normalize('NFKD', s)
     s = combining_marks_regex.sub('', s)
+    s = s.encode("ascii", "ignore").decode("ascii")
+    s = " ".join(s.strip().split())
     return s
 
 
-def normalise_number(s: str) -> str:
+def sanitize_filename(filename: str, replace_illegal: bool) -> str:
+    """Clean a filename by normalizing it, and removing illegal characters or
+    replacing them smartly.
+
+    ```
+    >>> sanitize_filename("Batman/Bruce: Joker>Riddler... ", False)
+    'BatmanBruce JokerRiddler'
+    >>> sanitize_filename("Batman/Bruce: Joker>Riddler... ", True)
+    'Batman-Bruce - Joker-Riddler'
+    ```
+
+    Args:
+        filename (str): The string to clean.
+        replace_illegal (bool): Instead of simply removing all illegal
+            characters, potentially replace them with a dash.
+
+    Returns:
+        str: The cleaned string.
+    """
+    normalized = normalize_string(filename)
+
+    if replace_illegal:
+        no_compact_sep = compact_illegal_sep.sub('-', normalized)
+        no_spaced_sep = no_compact_sep.replace(' / ', ' - ')
+        no_compact_illegal = compact_illegal_chars.sub('-', no_spaced_sep)
+        illegal_replaced = spaced_illegal_chars.sub(' - ', no_compact_illegal)
+    else:
+        illegal_replaced = normalized.replace('/', '').replace('\\', '')
+
+    no_illegal_chars = remove_illegal_chars.sub('', illegal_replaced)
+    no_double_spaces = " ".join(no_illegal_chars.strip().split())
+    return no_double_spaces
+
+
+def sanitize_filepath(filepath: str, replace_illegal: bool) -> str:
+    """Clean every part of a filepath using `sanitize_filename()`.
+
+    Args:
+        filepath (str): The filepath to clean.
+        replace_illegal (bool): Instead of simply removing all illegal
+            characters, potentially replace them with a dash.
+
+    Returns:
+        str: The cleaned filepath.
+    """
+    normalized = normalize_string(filepath)
+    parts = normalized.split(sep)
+    sanitized_parts = [
+        sanitize_filename(part, replace_illegal)
+        for part in parts
+    ]
+    joined_filepath = sep.join(sanitized_parts)
+    return joined_filepath
+
+
+def normalize_number(s: str) -> str:
     """Turn user-entered numbers (in string form) into more handable versions.
     Handles locale, unknown numbers, trailing chars, surrounding whitespace,
     etc.
@@ -576,7 +686,7 @@ def normalise_number(s: str) -> str:
     )
 
 
-def normalise_year(s: str) -> Union[int, None]:
+def normalize_year(s: str) -> Union[int, None]:
     """Turn user-entered years (in string form) into an int if possible.
     Handles unknown numbers, trailing chars, surrounding whitespace,
     etc.
@@ -625,7 +735,7 @@ SCALE_SIZES = {
 }
 
 
-def normalise_size(s: str) -> int:
+def normalize_size(s: str) -> int:
     """Turn a user-entered file size string into an integer for byte size.
 
     Args:
@@ -650,9 +760,10 @@ def normalise_size(s: str) -> int:
     return 0
 
 
-def normalise_base_url(base_url: str) -> str:
+def normalize_base_url(base_url: str) -> str:
     """Turn a user-entered base URL into a standard format. No trailing slash,
-    and `http://` prefix applied if no protocol is found.
+    URL parameters or fragments, and `http://` prefix applied if no protocol is
+    found.
 
     Args:
         base_url (str): Input base URL.
@@ -660,33 +771,32 @@ def normalise_base_url(base_url: str) -> str:
     Returns:
         str: Normalised base URL.
     """
-    result = base_url.rstrip('/').split("#")[0].split("?")[0]
+    result = base_url.split("#")[0].split("?")[0].rstrip('/')
     if not result.startswith(("http://", "https://")):
         result = f"http://{result}"
     return result
 
 
-def extract_year_from_date(
-    date: Union[str, None],
-    default: T = None
-) -> Union[int, T]:
-    """Get the year from a date in the format `YYYY-MM-DD`.
+def normalize_download_link_to_filename(
+    link: str,
+    replace_illegal: bool
+) -> str:
+    """Extract a sanitised filename from a URL or a response header value.
 
     Args:
-        date (Union[str, None]): The date.
-        default (T, optional): Value if year can't be extracted.
-            Defaults to None.
+        link (str): The link or header value.
+            E.g. `https://example.com/dl/file.ext` or the filename extracted
+            from the Content-Disposition header value.
+        replace_illegal (bool): Instead of simply removing all illegal
+            characters, potentially replace them with a dash.
 
     Returns:
-        Union[int, T]: The year or the default value.
+        str: The filename.
     """
-    if date:
-        try:
-            return int(date.split('-')[0])
-        except ValueError:
-            return default
-    else:
-        return default
+    link = unquote_plus(link)
+    path = urlsplit(link).path
+    filename = path.split("/")[-1].split("\\")[-1]
+    return sanitize_filename(filename, replace_illegal)
 
 
 # region Numbers
@@ -1000,7 +1110,7 @@ def _running_urllib3_v2_and_above() -> bool:
     return major_version >= 2
 
 
-def retry(
+def init_urllib_retry(
     total: int,
     method_whitelist: Collection[str],
     status_forcelist: Collection[int],
@@ -1043,21 +1153,26 @@ class Session(RSession):
     or any other `requests.exceptions.RequestException`.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        retry: bool = True,
+        root_url_to_fs: bool = False
+    ) -> None:
         from backend.implementations.flaresolverr import FlareSolverr
 
         super().__init__()
 
-        self.fs = FlareSolverr()
+        self.fs = FlareSolverr(root_url_to_fs)
 
-        retries = retry(
-            total=Constants.TOTAL_RETRIES,
-            method_whitelist=[],
-            status_forcelist=Constants.STATUS_FORCELIST_RETRIES,
-            backoff_factor=Constants.BACKOFF_FACTOR_RETRIES
-        )
-        self.mount("http://", HTTPAdapter(max_retries=retries))
-        self.mount("https://", HTTPAdapter(max_retries=retries))
+        if retry:
+            retries = init_urllib_retry(
+                total=Constants.TOTAL_RETRIES,
+                method_whitelist=[],
+                status_forcelist=Constants.STATUS_FORCELIST_RETRIES,
+                backoff_factor=Constants.BACKOFF_FACTOR_RETRIES
+            )
+            self.mount("http://", HTTPAdapter(max_retries=retries))
+            self.mount("https://", HTTPAdapter(max_retries=retries))
 
         self.headers.update({"User-Agent": Constants.DEFAULT_USERAGENT})
 
@@ -1090,14 +1205,21 @@ class Session(RSession):
             cert, json
         )
 
-        if result.status_code == 403:
-            fs_result = self.fs.handle_cf_block(result.url, result.headers)
-
-            if fs_result:
-                result.url = fs_result["url"]
-                result.status_code = fs_result["status"]
-                result._content = fs_result["response"].encode("utf-8")
-                result.headers = CaseInsensitiveDict(fs_result["headers"])
+        if (
+            self.fs.is_cf_challenge(result.status_code, result.headers)
+            and self.fs.handle_cf_block(result.url)
+        ):
+            challenged_url = result.url
+            ua, clearance = self.fs.get_ua_cookies(challenged_url)
+            result = super().request(
+                method, challenged_url, None, data,
+                {**(headers or {}), "User-Agent": ua},
+                {"cf_clearance": clearance}, files, auth,
+                timeout, allow_redirects,
+                proxies, hooks,
+                stream, verify,
+                cert, json
+            )
 
         if 400 <= result.status_code < 500:
             LOGGER.warning(
@@ -1125,7 +1247,11 @@ class AsyncSession(ClientSession):
     `aiohttp.client_exceptions.ClientError`.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        retry: bool = True,
+        root_url_to_fs: bool = False
+    ) -> None:
         from backend.implementations.flaresolverr import FlareSolverr
 
         super().__init__(
@@ -1137,33 +1263,38 @@ class AsyncSession(ClientSession):
             trust_env=True
         )
 
-        self.fs = FlareSolverr()
+        self.retry = retry
+        self.fs = FlareSolverr(root_url_to_fs)
 
         return
 
     async def _request(self, *args, **kwargs):
         method, url = args[0], args[1]
         sleep_time = Constants.BACKOFF_FACTOR_RETRIES
+        total_retries = Constants.TOTAL_RETRIES if self.retry else 1
 
         ua, cf_cookie = self.fs.get_ua_cookies(url)
         self.headers.update({"User-Agent": ua})
         self.cookie_jar.update_cookies({"cf_clearance": cf_cookie})
 
-        for round in range(1, Constants.TOTAL_RETRIES + 1):
+        for round in range(1, total_retries + 1):
             try:
-                response = await super()._request(*args, **kwargs)
+                result = await super()._request(*args, **kwargs)
                 LOGGER.debug(
                     'Made async request: %s "%s" %d %d',
-                    method, response.url,
-                    response.status,
-                    int(response.headers.get('Content-Length', -1))
+                    method, result.url,
+                    result.status,
+                    int(result.headers.get('Content-Length', -1))
                 )
 
-                if response.status in Constants.STATUS_FORCELIST_RETRIES:
+                if (
+                    self.retry
+                    and result.status in Constants.STATUS_FORCELIST_RETRIES
+                ):
                     raise ClientError
 
             except ClientError:
-                if round == Constants.TOTAL_RETRIES:
+                if round == total_retries:
                     # Exhausted retries
                     raise
 
@@ -1179,31 +1310,37 @@ class AsyncSession(ClientSession):
                 )
                 continue
 
-            if response.status == 403:
-                fs_result = await self.fs.handle_cf_block_async(
-                    self, str(response.url), response.headers
+            if (
+                self.fs.is_cf_challenge(result.status, result.headers)
+                and await self.fs.handle_cf_block_async(str(result.url))
+            ):
+                challenged_url = str(result.url)
+                ua, clearance = self.fs.get_ua_cookies(challenged_url)
+                result.release()
+                result = await super()._request(
+                    method, challenged_url,
+                    **{
+                        **kwargs,
+                        "params": None,
+                        "headers": {
+                            **(kwargs.get("headers") or {}),
+                            "User-Agent": ua
+                        },
+                        "cookies": {"cf_clearance": clearance}
+                    }
                 )
 
-                if fs_result:
-                    response._url = URL(fs_result["url"])
-                    response._real_url = URL(fs_result["url"])
-                    response.status = fs_result["status"]
-                    response._body = fs_result["response"].encode("utf-8")
-                    response._headers = CIMultiDictProxy(CIMultiDict(
-                        fs_result["headers"]
-                    ))
-
-            if 400 <= response.status < 500:
+            if 400 <= result.status < 500:
                 LOGGER.warning(
                     "%s request to %s returned with code %d",
-                    method, url, response.status
+                    method, url, result.status
                 )
                 LOGGER.debug(
                     "Request response for %s %s: %s",
-                    method, url, await response.text()
+                    method, url, await result.text()
                 )
 
-            return response
+            return result
 
         raise ClientError
 

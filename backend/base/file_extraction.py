@@ -5,15 +5,16 @@ Extracting comic data (like series name, issue number, etc.) from a string and
 generalising it. The string can be a filepath, filename, search result title, etc.
 """
 
-from os.path import basename, dirname, splitext
+from os.path import basename, dirname
 from re import IGNORECASE, Pattern, compile
 from typing import Collection, Dict, Tuple, TypeVar, Union
 
 from backend.base.definitions import (CharConstants, FileConstants,
                                       FilenameData, SpecialVersion, VolumeData)
+from backend.base.files import extensionless_filepath
 from backend.base.helpers import (check_overlapping_pos,
                                   fix_year as fix_broken_year,
-                                  normalise_number, normalise_string)
+                                  normalize_number, normalize_string)
 from backend.base.logging import LOGGER
 
 # autopep8: off
@@ -24,7 +25,7 @@ alphabet = {
 
 volume_regex_snippet = r'\b(?:(?:v(?:ol|olume))(?:\.\s|[\.\-\s])?|v)(\d+(?:(?:\-|\s\-\s|\.\-\.)\d+)?|(?<!v)I{1,3})'
 year_regex_snippet = r'(?:(\d{4})(?:-\d{2}){0,2}|(\d{4})[\s\.]?[\-\s](?:[\s\.]?\d{4})?|(?:\d{2}-){1,2}(\d{4})|(\d{4})[\s\.\-_]Edition|(\d{4})\-\d{4}\s{3}\d{4})'
-issue_regex_snippet = r'(?!\d+(?:p|th|rd|st|\s?(?:gb|mb|kb)))(?<!\')(?<!cv[\s\-_])(?:\d+(?:\.?[a-z0-9]+|[\s\-\._]?[½¼])?|[½¼∞])'
+issue_regex_snippet = r'(?!\d+(?:p|th|rd|st|\s?(?:gb|mb|kb)))(?<!\')(?<!cv[\s\-_])(?:\d+(?:\.?(?:[0-9]+[a-z]*|[a-z]+)|[\s\-\._]?[½¼])?|[½¼∞])'
 
 # Cleaning the filename
 strip_filename_regex = compile(r'\(.*?\)|\[.*?\]|\{.*?\}', IGNORECASE)
@@ -48,7 +49,7 @@ issue_regex_3 = compile(r'(?:(?:annual|book)s?[\s\._])?(?<!part[\s\._])(' + issu
 issue_regex_4 = compile(r'(?<!--)(?:(?:annuals?|\bbooks?)[\s\._])?(?<!pages\s)(?:#\s*)?(\-?' + issue_regex_snippet + r'(?:\-|\s\-\s|\.\-\.)' + issue_regex_snippet + r')(?=\s|\.|_|(?=\()|$)', IGNORECASE)
 issue_regex_5 = compile(r'(?<!page\s)(?:annuals?[\s\._])?#\s*(\-?' + issue_regex_snippet + r')\b(?!(?:\-|\s\-\s|\.\-\.)' + issue_regex_snippet + r')', IGNORECASE)
 issue_regex_6 = compile(r'(?:(?P<i_start>^)|(?<=(?<!part)(?<!page)[\s\._])(?P<n_c>n))(\-?' + issue_regex_snippet + r')(?=(?(n_c)c\d+|\s\-)(?=\s|\.|_|(?=\()|$))', IGNORECASE)
-issue_regex_7 = compile(r'(?:part[\s\._]|annuals?[\s\._]|\bbooks?[\s\._]|(?<=[\s\._])|^)(\-?' + issue_regex_snippet + r')(?![\s\-\._]covers?)(?![\s\-\._]of[\s\-\._]\d+[\s\-\._]covers?)(?=\s|\.|_|\(|$)', IGNORECASE)
+issue_regex_7 = compile(r'(?:part[\s\._]|annuals?[\s\._]|\bbooks?[\s\._]|(?<=[\]\s\._])|^)(\-?' + issue_regex_snippet + r')(?![\s\-\._]covers?)(?![\s\-\._]of[\s\-\._]\d+[\s\-\._]covers?)(?=\s|\.|_|\(|$)', IGNORECASE)
 year_regex = compile(r'\((?:[a-z]+\.?\s)?' + year_regex_snippet + r'\)|--' + year_regex_snippet + r'--|__' + year_regex_snippet + r'__|, ' + year_regex_snippet + r'\s{3}|\b(?:(?:\d{2}-){1,2}(\d{4})|(\d{4})(?:-\d{2}){1,2})\b', IGNORECASE)
 series_regex = compile(r'(^(\d+\.)?\s+|^\d+\s{3}|\s(?=\s)|[\s,]+$)')
 annual_regex = compile(r'(?:\+|plus)[\s\._]?annuals?|annuals?[\s\._]?(?:\+|plus)|^((?!annuals?).)*$', IGNORECASE) # If regex matches, it's NOT an annual
@@ -88,7 +89,7 @@ def _get_calculated_issue_number(issue_number: str) -> Union[float, None]:
         # so use code below to convert
         pass
 
-    issue_number = normalise_number(issue_number)
+    issue_number = normalize_number(issue_number)
 
     # Handle negative numbers
     if issue_number.startswith('-'):
@@ -251,23 +252,6 @@ def _translate_filepath(filepath: str) -> str:
     return filepath
 
 
-def _extensionless_filename(filepath: str) -> str:
-    """Convert a filepath into a filename where recognised file extensions are
-    removed, where the recognised extensions are in
-    `backend.base.definitions.FileConstants.SCANNABLE_EXTENSIONS`.
-
-    Args:
-        filepath (str): The original filepath or filename.
-
-    Returns:
-        str: The filename without extension.
-    """
-    filename = basename(filepath)
-    if splitext(filename)[1].lower() in FileConstants.SCANNABLE_EXTENSIONS:
-        filename = splitext(filename)[0]
-    return filename
-
-
 def _find_issue_numbers(
     pos_options: Collection[Tuple[str, Dict[str, int], Tuple[Pattern, ...]]],
     is_annual: bool
@@ -395,7 +379,7 @@ def extract_filename_data(
         special_version = SpecialVersion.METADATA.value
 
     # Generalise filename
-    filepath = _translate_filepath(normalise_string(filepath))
+    filepath = _translate_filepath(normalize_string(filepath))
 
     # Determine whether it's an annual
     annual_result = annual_regex.search(basename(filepath))
@@ -407,7 +391,7 @@ def extract_filename_data(
     is_image_file = filepath.endswith(FileConstants.IMAGE_EXTENSIONS)
     foldername = basename(dirname(filepath))
     upper_foldername = basename(dirname(dirname(filepath)))
-    filename = _extensionless_filename(filepath)
+    filename = extensionless_filepath(basename(filepath))
     # Stripped version of filename without (...), {...}, [...] and extension
     clean_filename = strip_filename_regex.sub(
         lambda m: " " * len(m.group()), filename

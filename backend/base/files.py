@@ -11,7 +11,6 @@ from datetime import datetime
 from os import chmod, listdir, makedirs, remove, scandir, utime
 from os.path import (abspath, basename, commonpath, dirname, isdir,
                      isfile, join, relpath, samefile, sep, splitext)
-from re import compile
 from shutil import chown, copy2, copytree, move, rmtree
 from typing import Dict, Iterable, List, Sequence, Union
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -20,19 +19,6 @@ from backend.base.definitions import CharConstants, FileConstants, OSType
 from backend.base.helpers import (check_filter, force_prefix,
                                   force_suffix, get_os_type, run_rar)
 from backend.base.logging import LOGGER
-
-filepath_cleaner = compile(
-    r'(<|>|(?<!^\w):|\"|\||\?|\*|\x00|(?:\s|\.)+(?=$|\\|/))'
-)
-smart_filepath_cleaner_compact = compile(
-    r'(\b[<>:]\b)'
-)
-smart_filepath_cleaner_spaced = compile(
-    r'(\b\s[<>]\s\b|\b:\s\b)'
-)
-smart_filestring_cleaner_compact = compile(
-    r'((?:\b|^)/(?:\b|$))'
-)
 
 
 # region Getting
@@ -98,7 +84,10 @@ def list_files(folder: str, ext: Iterable[str] = []) -> List[str]:
                 f.is_file()
                 and not f.name.startswith('.')
                 and check_filter(
-                    splitext(f.name)[1].lower(),
+                    (
+                        recognize_extension(f.name)
+                        or splitext(f.name)[1]
+                    ).lower(),
                     ext
                 )
             ):
@@ -235,7 +224,7 @@ def archive_contains_issues(archive_file: str) -> bool:
         return False
 
     return any(
-        splitext(f)[1].lower() in FileConstants.CONTAINER_EXTENSIONS
+        recognize_extension(f, FileConstants.CONTAINER_EXTENSIONS)
         for f in namelist
     )
 
@@ -285,8 +274,7 @@ def set_detected_extension(filepath: str) -> str:
         return filepath
 
     # Found archive type
-    file_parts = splitext(filepath)
-    current_extension = file_parts[1].lower().lstrip('.')
+    current_extension = recognize_extension(filepath).lower().lstrip('.')
     if current_extension == ext:
         # Already has the correct extension
         return filepath
@@ -302,7 +290,8 @@ def set_detected_extension(filepath: str) -> str:
             # Not an archive
             return filepath
 
-    return file_parts[0] + '.' + ext
+    filename_body = extensionless_filepath(filepath)
+    return filename_body + '.' + ext
 
 
 def change_basefolder(
@@ -348,91 +337,52 @@ def change_basefolder(
     return file_changes
 
 
-def clean_filepath_simple(filepath: str) -> str:
-    """Clean a filepath by removing illegal characters. This makes it safe to
-    use in a filesystem.
-
-    ```
-    >>> clean_filepath_simple('/comics/Batman: The Start... ')
-    '/comics/Batman The Start'
-    ```
-
-    Args:
-        filepath (str): The filepath to be cleaned.
-
-    Returns:
-        str: The cleaned filepath.
-    """
-    safe_filepath = filepath_cleaner.sub('', filepath)
-    return safe_filepath
-
-
-def clean_filepath_smartly(filepath: str) -> str:
-    """Clean a filepath by replacing illegal characters smartly. Remove the
-    character, replace it with a dash or replace it with a dash with spaces
-    around it, all based on the context. This makes it safe to use in a
-    filesystem.
-
-    ```
-    >>> clean_filepath_smartly('/comics/Batman: Joker>Riddler... ')
-    '/comics/Batman - Joker-Riddler'
-    ```
+def recognize_extension(
+    filepath: str,
+    extension_collection: Iterable[str] = FileConstants.SCANNABLE_EXTENSIONS
+) -> str:
+    """Extract the file extension from a filepath/filename, but only if it is
+    one of the recognised extensions in the collection. Works better than
+    splitext because this function also correctly extracts extensions like
+    `.tar.gz`.
 
     Args:
-        filepath (str): The filepath to be cleaned.
+        filepath (str): The filepath or filename.
+        extension_collection (Iterable[str], optional): The collection of
+            extensions that can be returned if found.
+            Defaults to FileConstants.SCANNABLE_EXTENSIONS.
 
     Returns:
-        str: The cleaned filepath.
+        str: The extension, or an empty string if there is no extension or it is
+            not in the collection.
     """
-    save_filepath = smart_filepath_cleaner_compact.sub('-', filepath)
-    save_filepath = smart_filepath_cleaner_spaced.sub(' - ', save_filepath)
-    save_filepath = clean_filepath_simple(save_filepath)
-    return save_filepath
+    for extension in extension_collection:
+        if filepath.endswith(extension):
+            return extension
+    return ''
 
 
-def clean_filestring_simple(filestring: str) -> str:
-    """Clean (a part of) a filename by removing illegal characters. This makes
-    it safe to use in a filesystem. This does the same as
-    `clean_filepath_simple()`, but also replaces `/` and `\\`.
-
-    ```
-    >>> clean_filestring_simple('Batman/Bruce: Which one is it?')
-    'BatmanBruce Which one is it'
-    ```
+def extensionless_filepath(
+    filepath: str,
+    extension_collection: Iterable[str] = FileConstants.SCANNABLE_EXTENSIONS
+) -> str:
+    """Remove the extension from the filepath/filename if it is in the
+    collection of extensions.
 
     Args:
-        filestring (str): The string to clean.
+        filepath (str): The filepath.
+        extension_collection (Iterable[str], optional): The collection of
+            extensions that should be removed if present.
+            Defaults to FileConstants.SCANNABLE_EXTENSIONS.
 
     Returns:
-        str: The cleaned string.
+        str: The filepath, possibly without extension.
     """
-    return clean_filepath_simple(
-        filestring.replace('/', '').replace('\\', '')
-    )
-
-
-def clean_filestring_smartly(filestring: str) -> str:
-    """Clean (a part of) a filename by replacing illegal characters smartly.
-    Remove the character, replace it with a dash or replace it with a dash with
-    spaces around it, all based on the context. This does the same as
-    `clean_filepath_smartly()`, but also replaces `/` and `\\`. This makes it
-    safe to use in a filesystem.
-
-    ```
-    >>> clean_filestring_smartly('Batman/Bruce: Which one is it?')
-    'Batman-Bruce - Which one is it'
-    ```
-
-    Args:
-        filestring (str): The string to clean.
-
-    Returns:
-        str: The cleaned string.
-    """
-    save_filepath = smart_filestring_cleaner_compact.sub('-', filestring)
-    save_filepath = save_filepath.replace(' / ', ' - ')
-    save_filepath = clean_filepath_smartly(save_filepath)
-    return save_filepath
+    ext = recognize_extension(filepath, extension_collection)
+    if ext:
+        return filepath[:-len(ext)]
+    else:
+        return filepath
 
 
 # region Processing

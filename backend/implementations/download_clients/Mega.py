@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from base64 import b64decode, b64encode
 from hashlib import pbkdf2_hmac, sha256
 from json import JSONDecodeError, dumps, loads
-from os.path import basename, splitext
+from os.path import basename
 from random import randint
 from re import compile, search
 from time import perf_counter, time
@@ -28,7 +28,8 @@ from backend.base.definitions import (BaseEnum, BrokenClientReason, Constants,
                                       DownloadClientIdentifier,
                                       DownloadService, DownloadState,
                                       StatusType)
-from backend.base.helpers import Session
+from backend.base.files import extensionless_filepath, recognize_extension
+from backend.base.helpers import Session, normalize_download_link_to_filename
 from backend.base.logging import LOGGER
 from backend.implementations.credentials import Credentials
 from backend.implementations.download_client_manager import DownloadClients
@@ -821,7 +822,7 @@ class Mega(MegaABC):
             while tries_left > 0:
                 tries_left -= 1
 
-                with Session().get(
+                with Session(root_url_to_fs=True).get(
                     f'{self.pure_link}/{size_downloaded}-',
                     stream=True
                 ).raw as r:
@@ -1037,7 +1038,7 @@ class MegaFolder(MegaABC):
                     while tries_left > 0:
                         tries_left -= 1
 
-                        with Session().get(
+                        with Session(root_url_to_fs=True).get(
                             f'{self.pure_link}/{file_size_downloaded}-',
                             stream=True
                         ).raw as r:
@@ -1231,10 +1232,15 @@ class MegaDownload(BaseDirectDownload):
         self,
         response: Union[Response, None]
     ) -> str:
-        return splitext(self._mega.mega_filename)[0]
+        filename = normalize_download_link_to_filename(
+            self._mega.mega_filename,
+            Settings().sv.replace_illegal_characters
+        )
+        filename = extensionless_filepath(filename)
+        return filename
 
     def _extract_extension(self, response: Union[Response, None]) -> str:
-        return splitext(self._mega.mega_filename)[1]
+        return recognize_extension(self._mega.mega_filename)
 
     def run(self) -> None:
         self._state = DownloadState.DOWNLOADING_STATE

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 
 from asyncio import run
-from os.path import basename, join, splitext
+from os.path import basename, dirname, join
 from threading import Event
 from typing import Any, Dict, Tuple, Union
 
@@ -12,7 +12,9 @@ from backend.base.definitions import (DownloadClientIdentifier,
                                       DownloadService, DownloadState,
                                       DownloadType, ExternalDownload,
                                       ExternalDownloadClient, FileConstants)
-from backend.base.helpers import get_torrent_info
+from backend.base.files import extensionless_filepath
+from backend.base.helpers import (get_torrent_info,
+                                  normalize_download_link_to_filename)
 from backend.base.logging import LOGGER
 from backend.implementations.download_client_manager import DownloadClients
 from backend.implementations.download_clients.base import BaseDirectDownload
@@ -122,10 +124,7 @@ class TorrentDownload(ExternalDownload, BaseDirectDownload):
                     raise e
 
         if not self._filename_body:
-            if torrent_name.endswith(FileConstants.SCANNABLE_EXTENSIONS):
-                self._filename_body = splitext(torrent_name)[0]
-            else:
-                self._filename_body = torrent_name
+            self._filename_body = extensionless_filepath(torrent_name)
 
         self._title = basename(self._filename_body)
         self._files = [join(self._download_folder, torrent_name)]
@@ -144,7 +143,10 @@ class TorrentDownload(ExternalDownload, BaseDirectDownload):
         except FailedToFetchException:
             return None
 
-        return get_torrent_info(raw_data)[b"name"].decode()
+        return normalize_download_link_to_filename(
+            get_torrent_info(raw_data)[b"name"].decode(),
+            Settings().sv.replace_illegal_characters
+        )
 
     def run(self) -> None:
         self._external_id = self.external_client.add_download(
@@ -170,6 +172,14 @@ class TorrentDownload(ExternalDownload, BaseDirectDownload):
         self._progress = torrent_status['progress']
         self._speed = torrent_status['speed']
         self._size = torrent_status['size']
+        if torrent_status['storage']:
+            storage = RemoteMappings.remote_to_local(
+                self._external_client.id,
+                torrent_status['storage']
+            )
+            self._files = [storage]
+            self._download_folder = dirname(storage)
+
         if self.state not in (
             DownloadState.CANCELED_STATE,
             DownloadState.SHUTDOWN_STATE

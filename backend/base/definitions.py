@@ -124,7 +124,7 @@ class Constants:
     FS_API_BASE = "/v1"
     "The base endpoint of the FlareSolverr API"
 
-    FS_RESOLVE_TIMEOUT = 300 # seconds
+    FS_RESOLVE_TIMEOUT = 120 # seconds
     "Timeout for FlareSolverr to solve the challenge"
 
     MAX_CONCURRENT_FS_SESSIONS = 2
@@ -508,12 +508,26 @@ class EnqueuingDownloadFailureReason(BaseEnum):
     NO_DOWNLOAD_CLIENT_AVAILABLE = "no_download_client_available"
 
 
+class DownloadLinkRejectedReason(BaseEnum):
+    "The reason a download link was rejected"
+
+    INVALID_EXTENSION = "invalid_extension"
+    "The extension of the file is invalid"
+
+    EXTENSION_NOT_FOUND = "extension_not_found"
+    "Could not detect extension of the file"
+
+    TEMPORARILY_UNAVAILABLE = "temporarily_unavailable"
+    "Downloading the file is temporarily not possible"
+
+
 class DownloadType(BaseEnum):
     "The download protocol (download type)"
 
     DDL = 1
     TORRENT = 2
     USENET = 3
+    EDONKEY_KADEMLIA = 4
 
 
 class IndexerClientField(BaseEnum):
@@ -543,6 +557,17 @@ class IndexerClientField(BaseEnum):
     API_KEY = "api_key"
 
     CATEGORIES = "categories"
+
+    # DDunlimited
+    USERNAME = "username"
+
+    PASSWORD = "password"
+
+    SEARCH_SCOPE = "search_scope"
+    """
+    Whether to perform a local eDonkey search, global eDonkey search, Kademlia
+    search or 'all' (global eDonkey with Kademlia)
+    """
 
 
 class SearchAction(BaseEnum):
@@ -708,6 +733,9 @@ class IndexerClientData(TypedDict):
     api_path: Union[str, None]
     api_key: Union[str, None]
     categories: Union['CommaList', None]
+    username: Union[str, None]
+    password: Union[str, None]
+    search_scope: Union[str, None]
 
 
 class SearchQuery(TypedDict):
@@ -853,6 +881,14 @@ class ExternalDownloadClientData(TypedDict):
     password: Union[str, None]
     api_token: Union[str, None]
     category: Union[str, None]
+
+
+class ExternalDownloadStatus(TypedDict):
+    size: int
+    progress: float
+    speed: float
+    state: DownloadState
+    storage: Union[str, None]
 
 
 class ClientTestResult(TypedDict):
@@ -1570,7 +1606,10 @@ class ExternalDownloadClient(ABC):
         ...
 
     @abstractmethod
-    def get_download(self, download_id: str) -> Union[Dict[str, Any], None]:
+    def get_download(
+        self,
+        download_id: str
+    ) -> Union[ExternalDownloadStatus, None]:
         """Get the information/status of a download.
 
         Args:
@@ -1581,7 +1620,7 @@ class ExternalDownloadClient(ABC):
             CredentialInvalid: Credentials are invalid.
 
         Returns:
-            Union[Dict[str, Any], None]: The status of the download or
+            Union[ExternalDownloadStatus, None]: The status of the download or
                 `None` if client deleted the download.
         """
         ...
@@ -1896,6 +1935,8 @@ class Download(ABC):
             ClientNotWorking: Some problem occured in the client.
 
             DownloadLinkBroken: The link doesn't work.
+
+            DownloadLinkRejected: The link could not be processed or is invalid.
 
             DownloadServiceRateLimitReached: Can't download because the limit of the service
                 is reached.
