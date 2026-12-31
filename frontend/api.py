@@ -1194,8 +1194,6 @@ def api_issue_manual_search(id: int):
 
 
 @api.route('/volumes/<int:id>/add_metadata', methods=['POST'])
-@error_handler
-@auth
 def api_volume_add_metadata(id: int):
     Library.get_volume(id)
     task_handler = TaskHandler()
